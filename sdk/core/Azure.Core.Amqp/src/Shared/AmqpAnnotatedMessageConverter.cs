@@ -7,7 +7,6 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.Runtime.InteropServices;
-using System.Runtime.Serialization;
 using Microsoft.Azure.Amqp;
 using Microsoft.Azure.Amqp.Encoding;
 using Microsoft.Azure.Amqp.Framing;
@@ -543,8 +542,8 @@ namespace Azure.Core.Amqp.Shared
                     break;
 
                 case AmqpType.Unknown:
-                    var exception = new SerializationException(string.Format(CultureInfo.CurrentCulture, "Serialization failed due to an unsupported type, {0}.", propertyValue.GetType().FullName));
-                    throw exception;
+                    amqpPropertyValue = propertyValue;
+                    break;
             }
 
             return (amqpPropertyValue != null);
@@ -627,7 +626,7 @@ namespace Azure.Core.Amqp.Shared
                     break;
 
                 case DescribedType described when (described.Descriptor is AmqpSymbol):
-                    convertedPropertyValue = TranslateSymbol((AmqpSymbol)described.Descriptor, described.Value);
+                    convertedPropertyValue = TranslateSymbol((AmqpSymbol)described.Descriptor, described.Value) ?? described;
                     break;
 
                 case AmqpMap map when allowBodyTypes:
@@ -644,8 +643,8 @@ namespace Azure.Core.Amqp.Shared
                     }
 
                 default:
-                    var exception = new SerializationException(string.Format(CultureInfo.CurrentCulture, "Serialization operation failed due to unsupported type {0}.", amqpPropertyValue.GetType().FullName));
-                    throw exception;
+                    convertedPropertyValue = amqpPropertyValue;
+                    break;
             }
 
             return (convertedPropertyValue != null);

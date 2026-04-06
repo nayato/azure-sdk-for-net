@@ -412,7 +412,7 @@ namespace Azure.Core.Amqp.Tests
         }
 
         [Test]
-        public void FromAmqpMessageDoesNotIncludeUnknownApplicationPropertyType()
+        public void FromAmqpMessageIncludesUnknownDescribedTypeApplicationProperty()
         {
             var dataBody = new Data { Value = new byte[] { 0x11, 0x22, 0x33 } };
             using var message = AmqpMessage.Create(dataBody);
@@ -424,10 +424,15 @@ namespace Azure.Core.Amqp.Tests
             var annotatedMessage = FromAmqpMessage(message);
 
             Assert.NotNull(annotatedMessage, "The message should have been created.");
-            Assert.IsFalse(annotatedMessage.ApplicationProperties.Any(), "The message should not have a set of application properties.");
+            Assert.IsTrue(annotatedMessage.ApplicationProperties.Any(), "The message should have a set of application properties.");
 
             var containsValue = annotatedMessage.ApplicationProperties.TryGetValue(typeDescriptor.ToString(), out var messageValue);
-            Assert.IsFalse(containsValue, "The message properties should not contain the described property.");
+            Assert.IsTrue(containsValue, "The message properties should contain the described property.");
+            Assert.IsInstanceOf<DescribedType>(messageValue, "The property value should be a DescribedType.");
+
+            var described = (DescribedType)messageValue;
+            Assert.AreEqual(typeDescriptor, described.Descriptor, "The descriptor should match.");
+            Assert.AreEqual(1234, described.Value, "The described value should match.");
         }
 
         [Test]
@@ -520,6 +525,104 @@ namespace Azure.Core.Amqp.Tests
 
             Assert.AreEqual(TimeSpan.FromDays(7).TotalMilliseconds, amqpMessage.Header.Ttl);
             Assert.AreEqual(amqpMessage.Properties.CreationTime + TimeSpan.FromDays(7), amqpMessage.Properties.AbsoluteExpiryTime);
+        }
+
+        [Test]
+        public void ToAmqpMessagePassesThroughDescribedTypeApplicationProperty()
+        {
+            var annotatedMessage = new AmqpAnnotatedMessage(AmqpMessageBody.FromData(new ReadOnlyMemory<byte>[] { new byte[] { 0x11, 0x22, 0x33 } }));
+            var describedType = new DescribedType((AmqpSymbol)"custom:type", "customValue");
+            annotatedMessage.ApplicationProperties.Add("DescribedProp", describedType);
+
+            using AmqpMessage message = ToAmqpMessage(annotatedMessage);
+
+            Assert.IsNotNull(message, "The AMQP message should have been created.");
+            Assert.IsNotNull(message.ApplicationProperties, "The AMQP message should have application properties.");
+
+            var containsValue = message.ApplicationProperties.Map.TryGetValue("DescribedProp", out object value);
+            Assert.IsTrue(containsValue, "The message properties should contain the described type property.");
+            Assert.IsInstanceOf<DescribedType>(value, "The property should be a DescribedType.");
+
+            var described = (DescribedType)value;
+            Assert.AreEqual((AmqpSymbol)"custom:type", described.Descriptor, "The descriptor should match.");
+            Assert.AreEqual("customValue", described.Value, "The described value should match.");
+        }
+
+        [Test]
+        public void ToAmqpMessagePassesThroughDescribedTypeInAnnotations()
+        {
+            var annotatedMessage = new AmqpAnnotatedMessage(AmqpMessageBody.FromData(new ReadOnlyMemory<byte>[] { new byte[] { 0x11, 0x22, 0x33 } }));
+            var describedType = new DescribedType((AmqpSymbol)"custom:annotation", 42L);
+            annotatedMessage.MessageAnnotations.Add("annotationKey", describedType);
+
+            using AmqpMessage message = ToAmqpMessage(annotatedMessage);
+
+            Assert.IsNotNull(message, "The AMQP message should have been created.");
+            var containsValue = message.MessageAnnotations.Map.TryGetValue("annotationKey", out object value);
+            Assert.IsTrue(containsValue, "The message annotations should contain the described type.");
+            Assert.IsInstanceOf<DescribedType>(value, "The annotation should be a DescribedType.");
+        }
+
+        [Test]
+        public void FromAmqpMessagePassesThroughDescribedTypeWithNonSymbolDescriptor()
+        {
+            var dataBody = new Data { Value = new byte[] { 0x11, 0x22, 0x33 } };
+            using var message = AmqpMessage.Create(dataBody);
+
+            // Use a ulong descriptor (numeric AMQP descriptor) instead of a symbol
+            var describedProperty = new DescribedType(0x0000_0000_0000_0073UL, "some value");
+            message.ApplicationProperties.Map.Add("NumericDescribed", describedProperty);
+
+            var annotatedMessage = FromAmqpMessage(message);
+
+            Assert.NotNull(annotatedMessage, "The message should have been created.");
+            var containsValue = annotatedMessage.ApplicationProperties.TryGetValue("NumericDescribed", out var messageValue);
+            Assert.IsTrue(containsValue, "The message properties should contain the property.");
+            Assert.IsInstanceOf<DescribedType>(messageValue, "The property value should be a DescribedType.");
+        }
+
+        [Test]
+        public void TryCreateAmqpPropertyValuePassesThroughDescribedType()
+        {
+            var described = new DescribedType((AmqpSymbol)"custom:type", "hello");
+            var result = TryCreateAmqpPropertyValueFromNetProperty(described, out var amqpValue);
+
+            Assert.IsTrue(result, "The conversion should succeed.");
+            Assert.AreSame(described, amqpValue, "The DescribedType should be passed through as-is.");
+        }
+
+        [Test]
+        public void TryCreateAmqpPropertyValuePassesThroughAmqpMap()
+        {
+            var map = new AmqpMap { { new MapKey("key1"), "value1" } };
+            var result = TryCreateAmqpPropertyValueFromNetProperty(map, out var amqpValue);
+
+            Assert.IsTrue(result, "The conversion should succeed.");
+            Assert.AreSame(map, amqpValue, "The AmqpMap should be passed through as-is.");
+        }
+
+        [Test]
+        public void TryCreateNetPropertyFromAmqpPassesThroughUnknownDescribedType()
+        {
+            var described = new DescribedType((AmqpSymbol)"unknown:custom", 99);
+            var result = TryCreateNetPropertyFromAmqpProperty(described, out var netValue);
+
+            Assert.IsTrue(result, "The conversion should succeed.");
+            Assert.IsInstanceOf<DescribedType>(netValue, "The value should be a DescribedType.");
+            Assert.AreEqual((AmqpSymbol)"unknown:custom", ((DescribedType)netValue).Descriptor, "The descriptor should match.");
+            Assert.AreEqual(99, ((DescribedType)netValue).Value, "The described value should match.");
+        }
+
+        [Test]
+        public void TryCreateNetPropertyStillTranslatesKnownDescribedTypes()
+        {
+            // Uri described type should still be translated to a .NET Uri
+            var described = new DescribedType((AmqpSymbol)AmqpMessageConstants.Uri, "https://example.com");
+            var result = TryCreateNetPropertyFromAmqpProperty(described, out var netValue);
+
+            Assert.IsTrue(result, "The conversion should succeed.");
+            Assert.IsInstanceOf<Uri>(netValue, "Known described types should still be translated.");
+            Assert.AreEqual(new Uri("https://example.com"), netValue, "The URI value should match.");
         }
 
         private static void AssertCommonProperties(AmqpAnnotatedMessage message)
