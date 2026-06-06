@@ -28,6 +28,9 @@ namespace Azure.Messaging.EventHubs
         /// <summary>The AMQP representation of the event, allowing access to additional protocol data elements not used directly by the Event Hubs client library.</summary>
         private readonly AmqpAnnotatedMessage _amqpMessage;
 
+        /// <summary>The lazily-initialized <see cref="ConvertedPropertyDictionary"/> that wraps the shared application properties map.</summary>
+        private ConvertedPropertyDictionary _convertedProperties;
+
         /// <summary>The backing store for the <see cref="SystemProperties" /> member which, by default, will be a lazily initialized projection over the AMQP message.</summary>
         private IReadOnlyDictionary<string, object> _systemProperties;
 
@@ -262,7 +265,18 @@ namespace Azure.Messaging.EventHubs
         ///   </code>
         /// </example>
         ///
-        public IDictionary<string, object> Properties => _amqpMessage.ApplicationProperties;
+        public IDictionary<string, object> Properties
+        {
+            get
+            {
+                if (_convertedProperties == null)
+                {
+                    _convertedProperties = _amqpMessage.GetConvertedApplicationProperties();
+                }
+
+                return _convertedProperties;
+            }
+        }
 
         /// <summary>
         ///   The set of free-form event properties which were provided by the Event Hubs service to pass metadata associated with the

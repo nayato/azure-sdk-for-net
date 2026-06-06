@@ -7,6 +7,7 @@ using System.IO;
 using System.Linq;
 using System.Reflection;
 using Azure.Core.Amqp;
+using Microsoft.Azure.Amqp.Encoding;
 using NUnit.Framework;
 
 namespace Azure.Messaging.EventHubs.Tests
@@ -321,6 +322,160 @@ namespace Azure.Messaging.EventHubs.Tests
             sourceEvent.Properties["Test"] = 999;
             sourceEvent.Properties.Add("New", "thing");
             Assert.That(clone.IsEquivalentTo(sourceEvent, true), Is.False, "The clone should no longer be equivalent to the source event; user properties were changed.");
+        }
+
+        /// <summary>
+        ///   Verifies that application properties set through both EventData.Properties and
+        ///   AmqpAnnotatedMessage.ApplicationProperties are retained through a simulated
+        ///   send/receive round-trip, including DescribedType, AmqpSymbol, and special conversion types.
+        /// </summary>
+        ///
+        [Test]
+        public void ApplicationPropertiesArePreservedThroughRoundTrip()
+        {
+            var converter = new Amqp.AmqpMessageConverter();
+
+            // Step 1: Create an EventData and populate ApplicationProperties through the underlying AmqpAnnotatedMessage.
+            var sourceEvent = new EventData(new BinaryData(new byte[] { 0x11, 0x22, 0x33 }));
+            var sourceMessage = sourceEvent.GetRawAmqpMessage();
+
+            // Raw AMQP types through AmqpAnnotatedMessage
+            sourceMessage.ApplicationProperties["intProp"] = 42;
+            sourceMessage.ApplicationProperties["stringProp"] = "hello";
+            sourceMessage.ApplicationProperties["longProp"] = 9876543210L;
+            sourceMessage.ApplicationProperties["doubleProp"] = 3.14;
+            sourceMessage.ApplicationProperties["boolProp"] = true;
+            sourceMessage.ApplicationProperties["guidProp"] = Guid.Parse("12345678-1234-1234-1234-123456789abc");
+            sourceMessage.ApplicationProperties["dateTimeProp"] = DateTime.Parse("2024-01-15T12:00:00Z").ToUniversalTime();
+            sourceMessage.ApplicationProperties["byteProp"] = (byte)0xAB;
+            sourceMessage.ApplicationProperties["shortProp"] = (short)1234;
+
+            // DescribedType values (known conversions)
+            sourceMessage.ApplicationProperties["uriDescribed"] = new DescribedType(
+                (AmqpSymbol)"com.microsoft:uri", "https://example.com/test");
+            sourceMessage.ApplicationProperties["dtoDescribed"] = new DescribedType(
+                (AmqpSymbol)"com.microsoft:datetime-offset",
+                DateTimeOffset.Parse("2024-06-15T10:30:00Z").UtcTicks);
+            sourceMessage.ApplicationProperties["tsDescribed"] = new DescribedType(
+                (AmqpSymbol)"com.microsoft:timespan",
+                TimeSpan.FromHours(3).Ticks);
+
+            // Unknown DescribedType (should pass through as-is)
+            sourceMessage.ApplicationProperties["unknownDescribed"] = new DescribedType(
+                (AmqpSymbol)"com.custom:mytype", "customPayload");
+
+            // AmqpSymbol
+            sourceMessage.ApplicationProperties["symbolProp"] = (AmqpSymbol)"my-symbol";
+
+            // ArraySegment<byte> (binary)
+            sourceMessage.ApplicationProperties["binaryProp"] = new ArraySegment<byte>(new byte[] { 0xDE, 0xAD });
+
+            // Step 2: Set some properties through EventData.Properties (triggers conversion),
+            // and overwrite some pre-existing properties.
+            sourceEvent.Properties["userString"] = "world";
+            sourceEvent.Properties["userInt"] = 999;
+            sourceEvent.Properties["userUri"] = new Uri("https://user-set.example.com");
+            sourceEvent.Properties["userDateTimeOffset"] = DateTimeOffset.Parse("2025-03-20T08:00:00Z");
+            sourceEvent.Properties["userTimeSpan"] = TimeSpan.FromMinutes(45);
+            sourceEvent.Properties["userBytes"] = new byte[] { 0xCA, 0xFE };
+
+            // Overwrite a property that was set via AmqpAnnotatedMessage
+            sourceEvent.Properties["intProp"] = 999;
+            sourceEvent.Properties["stringProp"] = "overwritten";
+
+            // Step 3: Simulate send - convert EventData to AmqpMessage
+            using var amqpMessage1 = converter.CreateMessageFromEvent(sourceEvent);
+
+            // Step 4: Simulate receive - convert AmqpMessage back to EventData
+            var receivedEvent1 = converter.CreateEventFromMessage(amqpMessage1);
+            var receivedMessage1 = receivedEvent1.GetRawAmqpMessage();
+
+            // Verify all properties via EventData.Properties (converted view)
+            Assert.That(receivedEvent1.Properties["intProp"], Is.EqualTo(999), "Overwritten int should reflect EventData value.");
+            Assert.That(receivedEvent1.Properties["stringProp"], Is.EqualTo("overwritten"), "Overwritten string should reflect EventData value.");
+            Assert.That(receivedEvent1.Properties["longProp"], Is.EqualTo(9876543210L), "Long property should survive round-trip.");
+            Assert.That(receivedEvent1.Properties["doubleProp"], Is.EqualTo(3.14), "Double property should survive round-trip.");
+            Assert.That(receivedEvent1.Properties["boolProp"], Is.EqualTo(true), "Bool property should survive round-trip.");
+            Assert.That(receivedEvent1.Properties["guidProp"], Is.EqualTo(Guid.Parse("12345678-1234-1234-1234-123456789abc")), "Guid property should survive round-trip.");
+            Assert.That(receivedEvent1.Properties["byteProp"], Is.EqualTo((byte)0xAB), "Byte property should survive round-trip.");
+            Assert.That(receivedEvent1.Properties["shortProp"], Is.EqualTo((short)1234), "Short property should survive round-trip.");
+
+            // Known described types should be converted to .NET types
+            Assert.That(receivedEvent1.Properties["uriDescribed"], Is.EqualTo(new Uri("https://example.com/test")), "URI DescribedType should convert.");
+            Assert.That(receivedEvent1.Properties["dtoDescribed"], Is.EqualTo(DateTimeOffset.Parse("2024-06-15T10:30:00Z")), "DateTimeOffset DescribedType should convert.");
+            Assert.That(receivedEvent1.Properties["tsDescribed"], Is.EqualTo(TimeSpan.FromHours(3)), "TimeSpan DescribedType should convert.");
+
+            // Unknown DescribedType should pass through
+            Assert.That(receivedEvent1.Properties["unknownDescribed"], Is.InstanceOf<DescribedType>(), "Unknown DescribedType should pass through as-is.");
+            var unknownDt1 = (DescribedType)receivedEvent1.Properties["unknownDescribed"];
+            Assert.That(unknownDt1.Descriptor, Is.EqualTo((AmqpSymbol)"com.custom:mytype"));
+            Assert.That(unknownDt1.Value, Is.EqualTo("customPayload"));
+
+            // User-set properties
+            Assert.That(receivedEvent1.Properties["userString"], Is.EqualTo("world"));
+            Assert.That(receivedEvent1.Properties["userInt"], Is.EqualTo(999));
+            Assert.That(receivedEvent1.Properties["userUri"], Is.EqualTo(new Uri("https://user-set.example.com")));
+            Assert.That(receivedEvent1.Properties["userDateTimeOffset"], Is.EqualTo(DateTimeOffset.Parse("2025-03-20T08:00:00Z")));
+            Assert.That(receivedEvent1.Properties["userTimeSpan"], Is.EqualTo(TimeSpan.FromMinutes(45)));
+            Assert.That(receivedEvent1.Properties["userBytes"], Is.InstanceOf<byte[]>());
+            Assert.That((byte[])receivedEvent1.Properties["userBytes"], Is.EquivalentTo(new byte[] { 0xCA, 0xFE }));
+
+            // Binary property (ArraySegment<byte> or byte[])
+            Assert.That(receivedEvent1.Properties["binaryProp"], Is.InstanceOf<byte[]>());
+            Assert.That((byte[])receivedEvent1.Properties["binaryProp"], Is.EquivalentTo(new byte[] { 0xDE, 0xAD }));
+
+            // Verify raw AmqpAnnotatedMessage properties (underlying AMQP representation)
+            Assert.That(receivedMessage1.ApplicationProperties["unknownDescribed"], Is.InstanceOf<DescribedType>(),
+                "Raw view should preserve unknown DescribedType.");
+
+            // Step 5: Send the received message again (second round-trip)
+            using var amqpMessage2 = converter.CreateMessageFromEvent(receivedEvent1);
+            var receivedEvent2 = converter.CreateEventFromMessage(amqpMessage2);
+
+            // Verify data consistency after second round-trip
+            Assert.That(receivedEvent2.Properties["intProp"], Is.EqualTo(999), "Second round-trip: overwritten int.");
+            Assert.That(receivedEvent2.Properties["stringProp"], Is.EqualTo("overwritten"), "Second round-trip: overwritten string.");
+            Assert.That(receivedEvent2.Properties["longProp"], Is.EqualTo(9876543210L), "Second round-trip: long.");
+            Assert.That(receivedEvent2.Properties["userUri"], Is.EqualTo(new Uri("https://user-set.example.com")), "Second round-trip: user URI.");
+            Assert.That(receivedEvent2.Properties["uriDescribed"], Is.EqualTo(new Uri("https://example.com/test")), "Second round-trip: URI DescribedType.");
+            Assert.That(receivedEvent2.Properties["dtoDescribed"], Is.EqualTo(DateTimeOffset.Parse("2024-06-15T10:30:00Z")), "Second round-trip: DateTimeOffset DescribedType.");
+            Assert.That(receivedEvent2.Properties["tsDescribed"], Is.EqualTo(TimeSpan.FromHours(3)), "Second round-trip: TimeSpan DescribedType.");
+            Assert.That(receivedEvent2.Properties["userDateTimeOffset"], Is.EqualTo(DateTimeOffset.Parse("2025-03-20T08:00:00Z")), "Second round-trip: user DateTimeOffset.");
+            Assert.That(receivedEvent2.Properties["userTimeSpan"], Is.EqualTo(TimeSpan.FromMinutes(45)), "Second round-trip: user TimeSpan.");
+
+            // Unknown DescribedType should still pass through after second round-trip
+            Assert.That(receivedEvent2.Properties["unknownDescribed"], Is.InstanceOf<DescribedType>(), "Second round-trip: unknown DescribedType.");
+            var unknownDt2 = (DescribedType)receivedEvent2.Properties["unknownDescribed"];
+            Assert.That(unknownDt2.Descriptor, Is.EqualTo((AmqpSymbol)"com.custom:mytype"));
+            Assert.That(unknownDt2.Value, Is.EqualTo("customPayload"));
+
+            // AmqpSymbol should survive round-trips
+            Assert.That(receivedEvent2.Properties.ContainsKey("symbolProp"), "Symbol property should be present after second round-trip.");
+        }
+
+        /// <summary>
+        ///   Verifies that the ConvertedPropertyDictionary correctly shares state
+        ///   with the underlying AmqpAnnotatedMessage.ApplicationProperties dictionary.
+        /// </summary>
+        ///
+        [Test]
+        public void PropertiesAndApplicationPropertiesShareUnderlyingState()
+        {
+            var eventData = new EventData(new BinaryData(new byte[] { 0x01 }));
+            var rawMessage = eventData.GetRawAmqpMessage();
+
+            // Set via AmqpAnnotatedMessage, read via EventData.Properties
+            rawMessage.ApplicationProperties["rawKey"] = 42;
+            Assert.That(eventData.Properties["rawKey"], Is.EqualTo(42), "Value set via raw should be readable through Properties.");
+
+            // Set via EventData.Properties, read via AmqpAnnotatedMessage
+            eventData.Properties["userKey"] = "hello";
+            Assert.That(rawMessage.ApplicationProperties.ContainsKey("userKey"), Is.True, "Key set via Properties should exist in raw.");
+
+            // Overwrite via Properties
+            eventData.Properties["rawKey"] = 100;
+            // The raw dictionary now has the AMQP representation of the .NET value
+            Assert.That(rawMessage.ApplicationProperties["rawKey"], Is.EqualTo(100), "Overwritten value should be reflected in raw dict.");
         }
 
         /// <summary>

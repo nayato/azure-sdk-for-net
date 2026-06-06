@@ -3,8 +3,10 @@
 
 using System;
 using System.Collections.Generic;
+using System.ComponentModel;
 using Azure.Core.Amqp.Shared;
 using Microsoft.Azure.Amqp;
+using AmqpApplicationProperties = Microsoft.Azure.Amqp.Framing.ApplicationProperties;
 
 namespace Azure.Core.Amqp
 {
@@ -118,19 +120,72 @@ namespace Azure.Core.Amqp
         /// Gets the application properties of the AMQP message.
         /// <seealso href="http://docs.oasis-open.org/amqp/core/v1.0/os/amqp-core-messaging-v1.0-os.html#type-application-properties"/>
         /// </summary>
+        /// <remarks>
+        ///   Values are returned in their raw AMQP form. If a <see cref="ConvertedValue"/> is stored,
+        ///   its <see cref="ConvertedValue.Underlying"/> (AMQP) side is returned. To access converted
+        ///   .NET values, use <see cref="GetConvertedApplicationProperties"/>.
+        /// </remarks>
         public IDictionary<string, object?> ApplicationProperties
         {
             get
             {
-                if (_applicationProperties == null)
+                _rawApplicationProperties ??= new AmqpApplicationProperties();
+                if (_unwrappingProperties == null)
                 {
-                    _applicationProperties = new Dictionary<string, object?>();
+                    _unwrappingProperties = new UnwrappingDictionary(_rawApplicationProperties);
+                    _convertedProperties = null;
                 }
-                return _applicationProperties;
+                return _unwrappingProperties;
             }
         }
 
-        private Dictionary<string, object?>? _applicationProperties;
+        private AmqpApplicationProperties? _rawApplicationProperties;
+        private UnwrappingDictionary? _unwrappingProperties;
+        private ConvertedPropertyDictionary? _convertedProperties;
+
+        /// <summary>
+        ///   Gets the native <see cref="Microsoft.Azure.Amqp.Framing.ApplicationProperties"/>
+        ///   backing this message's application properties section.  Returns <c>null</c> if
+        ///   application properties have not been set.
+        /// </summary>
+        /// <returns>The native AMQP application properties, or <c>null</c>.</returns>
+        [EditorBrowsable(EditorBrowsableState.Never)]
+        public AmqpApplicationProperties? GetNativeApplicationProperties()
+        {
+            return _rawApplicationProperties;
+        }
+
+        /// <summary>
+        ///   Sets the native <see cref="Microsoft.Azure.Amqp.Framing.ApplicationProperties"/>
+        ///   directly, replacing any existing application properties.  Used by the converter
+        ///   when populating from an incoming AMQP message.
+        /// </summary>
+        /// <param name="value">The native AMQP application properties to set, or <c>null</c> to clear.</param>
+        [EditorBrowsable(EditorBrowsableState.Never)]
+        public void SetNativeApplicationProperties(AmqpApplicationProperties? value)
+        {
+            _rawApplicationProperties = value;
+            _unwrappingProperties = null;
+            _convertedProperties = null;
+        }
+
+        /// <summary>
+        ///   Returns a <see cref="ConvertedPropertyDictionary"/> that wraps the same backing
+        ///   <see cref="Microsoft.Azure.Amqp.Framing.ApplicationProperties"/> as
+        ///   <see cref="ApplicationProperties"/>, but returns values in their converted .NET form.
+        /// </summary>
+        /// <returns>A <see cref="ConvertedPropertyDictionary"/> sharing the same backing store.</returns>
+        public ConvertedPropertyDictionary GetConvertedApplicationProperties()
+        {
+            // Ensure _rawApplicationProperties is initialized.
+            _ = ApplicationProperties;
+
+            if (_convertedProperties == null)
+            {
+                _convertedProperties = new ConvertedPropertyDictionary(_rawApplicationProperties!);
+            }
+            return _convertedProperties;
+        }
 
         /// <summary>
         /// Gets or sets the body of the AMQP message.
@@ -150,7 +205,7 @@ namespace Azure.Core.Amqp
                 AmqpMessageSection.DeliveryAnnotations => (_deliveryAnnotations != null),
                 AmqpMessageSection.MessageAnnotations => (_messageAnnotations != null),
                 AmqpMessageSection.Properties => (_properties != null),
-                AmqpMessageSection.ApplicationProperties => (_applicationProperties != null),
+                AmqpMessageSection.ApplicationProperties => (_rawApplicationProperties != null),
                 AmqpMessageSection.Body => (Body != null),
                 AmqpMessageSection.Footer => (_footer != null),
                 _ => throw new ArgumentException($"Unknown AMQP message section: {section}.", nameof(section))

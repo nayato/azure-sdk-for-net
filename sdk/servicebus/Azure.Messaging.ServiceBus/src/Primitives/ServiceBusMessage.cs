@@ -475,9 +475,16 @@ namespace Azure.Messaging.ServiceBus
         {
             get
             {
-                return AmqpMessage.ApplicationProperties;
+                if (_convertedApplicationProperties == null)
+                {
+                    _convertedApplicationProperties = AmqpMessage.GetConvertedApplicationProperties();
+                }
+
+                return _convertedApplicationProperties;
             }
         }
+
+        private ConvertedPropertyDictionary _convertedApplicationProperties;
 
         /// <summary>Returns a string that represents the current message.</summary>
         /// <returns>The string representation of the current message.</returns>

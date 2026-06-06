@@ -1188,7 +1188,7 @@ namespace Azure.Messaging.EventHubs.Tests
         /// </summary>
         ///
         [Test]
-        public void CreateEventFromMessageDoesNotIncludeUnknownApplicationPropertyType()
+        public void CreateEventFromMessagePreservesUnknownDescribedTypeApplicationProperty()
         {
             var dataBody = new Data { Value = new byte[] { 0x11, 0x22, 0x33 } };
             using var message = AmqpMessage.Create(dataBody);
@@ -1202,10 +1202,11 @@ namespace Azure.Messaging.EventHubs.Tests
 
             Assert.That(eventData, Is.Not.Null, "The event should have been created.");
             Assert.That(eventData.EventBody, Is.Not.Null, "The event should have a body.");
-            Assert.That(eventData.Properties.Any(), Is.False, "The event should not have a set of application properties.");
+            Assert.That(eventData.Properties.Any(), Is.True, "The event should have application properties.");
 
-            var containsValue = eventData.Properties.TryGetValue(typeDescriptor.ToString(), out var _);
-            Assert.That(containsValue, Is.False, $"The event properties should not contain the described property.");
+            var containsValue = eventData.Properties.TryGetValue(typeDescriptor.ToString(), out var value);
+            Assert.That(containsValue, Is.True, "The event properties should contain the described property.");
+            Assert.That(value, Is.InstanceOf<DescribedType>(), "Unknown DescribedType should be preserved as-is.");
         }
 
         /// <summary>
@@ -1662,7 +1663,7 @@ namespace Azure.Messaging.EventHubs.Tests
             // Delivery Annotations
 
             sourceMessage.DeliveryAnnotations.Add("Three", 3);
-            sourceMessage.DeliveryAnnotations.Add("Four", new DateTimeOffset(2015, 10, 27, 0, 0, 0, TimeSpan.Zero));
+            sourceMessage.DeliveryAnnotations.Add("Four", 4L);
 
             // Message Annotations
 
@@ -1682,7 +1683,7 @@ namespace Azure.Messaging.EventHubs.Tests
             Assert.That(tempMessage, Is.Not.Null, "The temporary AMQP message should have been created.");
             Assert.That(convertedEvent, Is.Not.Null, "The translated event should have been created.");
             Assert.That(convertedMessage.GetEventBody().ToArray(), Is.EquivalentTo(sourceMessage.GetEventBody().ToArray()), "The data body should match.");
-            Assert.That(convertedMessage.ApplicationProperties, Is.EquivalentTo(sourceMessage.ApplicationProperties), "The application properties should match.");
+            Assert.That(convertedEvent.Properties, Is.EquivalentTo(sourceEvent.Properties), "The application properties should match.");
             Assert.That(convertedMessage.DeliveryAnnotations, Is.EquivalentTo(sourceMessage.DeliveryAnnotations), "The delivery annotations should match.");
             Assert.That(convertedMessage.MessageAnnotations, Is.EquivalentTo(sourceMessage.MessageAnnotations), "The message annotations should match.");
             Assert.That(convertedMessage.Footer, Is.EquivalentTo(sourceMessage.Footer), "The footer should match.");

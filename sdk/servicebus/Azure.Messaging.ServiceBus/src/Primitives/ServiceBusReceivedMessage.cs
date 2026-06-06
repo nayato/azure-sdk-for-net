@@ -212,7 +212,21 @@ namespace Azure.Messaging.ServiceBus
         /// byte, sbyte, char, short, ushort, int, uint, long, ulong, float, double, decimal,
         /// bool, Guid, string, Uri, DateTime, DateTimeOffset, TimeSpan
         /// </remarks>
-        public IReadOnlyDictionary<string, object> ApplicationProperties => new ReadOnlyDictionary<string, object>(AmqpMessage.ApplicationProperties);
+        public IReadOnlyDictionary<string, object> ApplicationProperties
+        {
+            get
+            {
+                if (_readOnlyApplicationProperties == null)
+                {
+                    var converted = AmqpMessage.GetConvertedApplicationProperties();
+                    _readOnlyApplicationProperties = new ReadOnlyDictionary<string, object>(converted);
+                }
+
+                return _readOnlyApplicationProperties;
+            }
+        }
+
+        private IReadOnlyDictionary<string, object> _readOnlyApplicationProperties;
 
         /// <summary>
         /// Gets the lock token for the current message.

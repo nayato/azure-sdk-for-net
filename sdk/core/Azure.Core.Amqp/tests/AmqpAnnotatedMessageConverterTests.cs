@@ -272,7 +272,6 @@ namespace Azure.Core.Amqp.Tests
         public void FromAmqpMessageHandlesRelativeAndAbsoluteUris(string uriValue)
         {
             var key = "UriProperty";
-            var expectedUri = new Uri(uriValue, UriKind.RelativeOrAbsolute);
             var dataBody = new Data { Value = new byte[] { 0x11, 0x22, 0x33 } };
 
             using var message = AmqpMessage.Create(dataBody);
@@ -284,11 +283,13 @@ namespace Azure.Core.Amqp.Tests
             Assert.IsTrue(annotatedMessage.ApplicationProperties.Any(), "The message should have a set of application properties.");
 
             var containsValue = annotatedMessage.ApplicationProperties.TryGetValue(key, out object value);
-            var uriProperty = value as Uri;
-
             Assert.IsTrue(containsValue, $"The message properties did not contain the Uri property");
-            Assert.IsNotNull(uriProperty, "The property value was not a Uri.");
-            Assert.AreEqual(expectedUri, uriProperty, "The property value did not match.");
+
+            // Raw storage preserves DescribedType
+            Assert.IsInstanceOf<DescribedType>(value, "The raw value should be preserved as a DescribedType.");
+            var described = (DescribedType)value;
+            Assert.AreEqual((AmqpSymbol)AmqpMessageConstants.Uri, described.Descriptor);
+            Assert.AreEqual(uriValue, described.Value);
         }
 
         [Test]
@@ -328,7 +329,11 @@ namespace Azure.Core.Amqp.Tests
 
             var containsValue = annotatedMessage.ApplicationProperties.TryGetValue(typeDescriptor.ToString(), out object value);
             Assert.IsTrue(containsValue, $"The event properties did not contain the described property.");
-            Assert.AreEqual(value, propertyValueRaw, $"The property value did not match.");
+            Assert.IsInstanceOf<DescribedType>(value, "The raw value should be preserved as a DescribedType.");
+
+            var described = (DescribedType)value;
+            Assert.AreEqual(typeDescriptor, described.Descriptor, "The descriptor should be preserved.");
+            Assert.AreEqual(propertyValueAccessor(propertyValueRaw), described.Value, "The described value should be preserved.");
         }
 
         [Test]
@@ -388,7 +393,16 @@ namespace Azure.Core.Amqp.Tests
 
             var containsValue = annotatedMessage.ApplicationProperties.TryGetValue(propertyKey, out var messageValue);
             Assert.IsTrue(containsValue, $"The message properties should contain the property.");
-            Assert.AreEqual(messageValue, contents, "The property value was incorrect.");
+
+            // Raw AMQP values are preserved as-is; the value type matches what was put in the AMQP map.
+            if (messageValue is ArraySegment<byte> segment)
+            {
+                Assert.AreEqual(segment.ToArray(), contents, "The property value was incorrect.");
+            }
+            else
+            {
+                Assert.AreEqual(messageValue, contents, "The property value was incorrect.");
+            }
         }
 
         [Test]
@@ -408,11 +422,15 @@ namespace Azure.Core.Amqp.Tests
 
             var containsValue = annotatedMessage.ApplicationProperties.TryGetValue(propertyKey, out var messageValue);
             Assert.IsTrue(containsValue, $"The message properties should contain the property.");
-            Assert.AreEqual(messageValue, propertyValue.Skip(1).Take(2), "The property value was incorrect.");
+
+            // Raw ArraySegment is preserved as-is
+            Assert.IsInstanceOf<ArraySegment<byte>>(messageValue, "The value should be preserved as ArraySegment<byte>.");
+            var segment = (ArraySegment<byte>)messageValue;
+            Assert.AreEqual(segment.ToArray(), propertyValue.Skip(1).Take(2).ToArray(), "The property value was incorrect.");
         }
 
         [Test]
-        public void FromAmqpMessageDoesNotIncludeUnknownApplicationPropertyType()
+        public void FromAmqpMessagePreservesUnknownDescribedTypeApplicationProperty()
         {
             var dataBody = new Data { Value = new byte[] { 0x11, 0x22, 0x33 } };
             using var message = AmqpMessage.Create(dataBody);
@@ -424,10 +442,15 @@ namespace Azure.Core.Amqp.Tests
             var annotatedMessage = FromAmqpMessage(message);
 
             Assert.NotNull(annotatedMessage, "The message should have been created.");
-            Assert.IsFalse(annotatedMessage.ApplicationProperties.Any(), "The message should not have a set of application properties.");
+            Assert.IsTrue(annotatedMessage.ApplicationProperties.Any(), "The message should have application properties.");
 
             var containsValue = annotatedMessage.ApplicationProperties.TryGetValue(typeDescriptor.ToString(), out var messageValue);
-            Assert.IsFalse(containsValue, "The message properties should not contain the described property.");
+            Assert.IsTrue(containsValue, "The message properties should contain the described property.");
+            Assert.IsInstanceOf<DescribedType>(messageValue, "The value should be preserved as a DescribedType.");
+
+            var described = (DescribedType)messageValue;
+            Assert.AreEqual(typeDescriptor, described.Descriptor, "The descriptor should be preserved.");
+            Assert.AreEqual(1234, described.Value, "The value should be preserved.");
         }
 
         [Test]
@@ -572,6 +595,117 @@ namespace Azure.Core.Amqp.Tests
             message.Properties.Subject = "subject";
             message.Properties.To = new AmqpAddress("to");
             message.Properties.UserId = Encoding.UTF8.GetBytes("userId");
+        }
+
+        // ---- Round-trip fidelity tests ----
+
+        [Test]
+        public void RoundTripPreservesDescribedTypeInMessageAnnotations()
+        {
+            // Arrange: create an AmqpMessage with a known and unknown DescribedType in message annotations.
+            var dataBody = new Data { Value = new byte[] { 0x11, 0x22, 0x33 } };
+            using var amqpMessage = AmqpMessage.Create(dataBody);
+
+            var knownDescribed = new DescribedType((AmqpSymbol)AmqpMessageConstants.DateTimeOffset, DateTimeOffset.Parse("2015-10-27T12:00:00Z").UtcTicks);
+            var unknownDescribed = new DescribedType((AmqpSymbol)"com.vendor:custom-type", "custom-value");
+            amqpMessage.MessageAnnotations.Map.Add((AmqpSymbol)"known-annotation", knownDescribed);
+            amqpMessage.MessageAnnotations.Map.Add((AmqpSymbol)"unknown-annotation", unknownDescribed);
+
+            // Act: round-trip through AmqpAnnotatedMessage
+            var annotatedMessage = FromAmqpMessage(amqpMessage);
+            using var roundTripped = ToAmqpMessage(annotatedMessage);
+
+            // Assert: both described types survive the round-trip
+            var knownResult = roundTripped.MessageAnnotations.Map[(AmqpSymbol)"known-annotation"];
+            Assert.IsInstanceOf<DescribedType>(knownResult, "Known DescribedType should survive round-trip.");
+            var knownResultDescribed = (DescribedType)knownResult;
+            Assert.AreEqual(knownDescribed.Descriptor, knownResultDescribed.Descriptor);
+            Assert.AreEqual(knownDescribed.Value, knownResultDescribed.Value);
+
+            var unknownResult = roundTripped.MessageAnnotations.Map[(AmqpSymbol)"unknown-annotation"];
+            Assert.IsInstanceOf<DescribedType>(unknownResult, "Unknown DescribedType should survive round-trip.");
+            var unknownResultDescribed = (DescribedType)unknownResult;
+            Assert.AreEqual(unknownDescribed.Descriptor, unknownResultDescribed.Descriptor);
+            Assert.AreEqual(unknownDescribed.Value, unknownResultDescribed.Value);
+        }
+
+        [Test]
+        public void RoundTripPreservesArraySegmentInAnnotations()
+        {
+            var dataBody = new Data { Value = new byte[] { 0x11, 0x22, 0x33 } };
+            using var amqpMessage = AmqpMessage.Create(dataBody);
+
+            var binaryValue = new ArraySegment<byte>(new byte[] { 0xAA, 0xBB, 0xCC, 0xDD });
+            amqpMessage.MessageAnnotations.Map.Add((AmqpSymbol)"binary-annotation", binaryValue);
+
+            var annotatedMessage = FromAmqpMessage(amqpMessage);
+            using var roundTripped = ToAmqpMessage(annotatedMessage);
+
+            var result = roundTripped.MessageAnnotations.Map[(AmqpSymbol)"binary-annotation"];
+            Assert.IsInstanceOf<ArraySegment<byte>>(result, "ArraySegment<byte> should survive round-trip.");
+            Assert.AreEqual(binaryValue.ToArray(), ((ArraySegment<byte>)result).ToArray());
+        }
+
+        [Test]
+        public void RoundTripPreservesNativeTypesInAnnotations()
+        {
+            var dataBody = new Data { Value = new byte[] { 0x11, 0x22, 0x33 } };
+            using var amqpMessage = AmqpMessage.Create(dataBody);
+
+            amqpMessage.MessageAnnotations.Map.Add((AmqpSymbol)"string-annotation", "hello");
+            amqpMessage.MessageAnnotations.Map.Add((AmqpSymbol)"long-annotation", 42L);
+            amqpMessage.MessageAnnotations.Map.Add((AmqpSymbol)"datetime-annotation", DateTime.UtcNow);
+
+            var annotatedMessage = FromAmqpMessage(amqpMessage);
+            using var roundTripped = ToAmqpMessage(annotatedMessage);
+
+            Assert.AreEqual("hello", roundTripped.MessageAnnotations.Map[(AmqpSymbol)"string-annotation"]);
+            Assert.AreEqual(42L, roundTripped.MessageAnnotations.Map[(AmqpSymbol)"long-annotation"]);
+            Assert.IsNotNull(roundTripped.MessageAnnotations.Map[(AmqpSymbol)"datetime-annotation"]);
+        }
+
+        [Test]
+        public void TryCreateAmqpPropertyHandlesDescribedType()
+        {
+            var described = new DescribedType((AmqpSymbol)"com.custom:type", "value");
+            Assert.IsTrue(TryCreateAmqpPropertyValueFromNetProperty(described, out var result));
+            Assert.AreSame(described, result, "DescribedType should pass through unchanged.");
+        }
+
+        [Test]
+        public void TryCreateAmqpPropertyHandlesAmqpSymbol()
+        {
+            var symbol = (AmqpSymbol)"test-symbol";
+            Assert.IsTrue(TryCreateAmqpPropertyValueFromNetProperty(symbol, out var result));
+            Assert.AreEqual(symbol, result, "AmqpSymbol should pass through unchanged.");
+        }
+
+        [Test]
+        public void TryCreateNetPropertyPassesThroughUnknownDescribedType()
+        {
+            var described = new DescribedType((AmqpSymbol)"com.unknown:type", 42);
+            Assert.IsTrue(TryCreateNetPropertyFromAmqpProperty(described, out var result));
+            Assert.IsInstanceOf<DescribedType>(result, "Unknown DescribedType should pass through.");
+            Assert.AreSame(described, result);
+        }
+
+        [Test]
+        public void TryCreateNetPropertyConvertsKnownDescribedTypes()
+        {
+            var dateTimeOffsetDescribed = new DescribedType((AmqpSymbol)AmqpMessageConstants.DateTimeOffset, DateTimeOffset.Parse("2015-10-27T12:00:00Z").UtcTicks);
+            Assert.IsTrue(TryCreateNetPropertyFromAmqpProperty(dateTimeOffsetDescribed, out var dtoResult));
+            Assert.IsInstanceOf<DateTimeOffset>(dtoResult, "Known DateTimeOffset DescribedType should be converted.");
+            Assert.AreEqual(DateTimeOffset.Parse("2015-10-27T12:00:00Z"), dtoResult);
+
+            var uriDescribed = new DescribedType((AmqpSymbol)AmqpMessageConstants.Uri, "https://example.com");
+            Assert.IsTrue(TryCreateNetPropertyFromAmqpProperty(uriDescribed, out var uriResult));
+            Assert.IsInstanceOf<Uri>(uriResult, "Known Uri DescribedType should be converted.");
+            Assert.AreEqual(new Uri("https://example.com"), uriResult);
+
+            var timeSpanDescribed = new DescribedType((AmqpSymbol)AmqpMessageConstants.TimeSpan, TimeSpan.FromHours(6).Ticks);
+            Assert.IsTrue(TryCreateNetPropertyFromAmqpProperty(timeSpanDescribed, out var tsResult));
+            Assert.IsInstanceOf<TimeSpan>(tsResult, "Known TimeSpan DescribedType should be converted.");
+            Assert.AreEqual(TimeSpan.FromHours(6), tsResult);
         }
     }
 }

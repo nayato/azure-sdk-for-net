@@ -277,7 +277,7 @@ namespace Azure.Messaging.ServiceBus.Tests.Message
             message.Subject = "label";
             message.MessageId = "messageId";
             message.PartitionKey = "key";
-            message.ApplicationProperties.Add("testProp", "my prop");
+            message.GetRawAmqpMessage().ApplicationProperties.Add("testProp", "my prop");
             message.ReplyTo = "replyto";
 
             message.ScheduledEnqueueTime = DateTimeOffset.Now;
@@ -298,7 +298,7 @@ namespace Azure.Messaging.ServiceBus.Tests.Message
             Assert.AreEqual(message.Subject, deserialized.Subject);
             Assert.AreEqual(message.MessageId, deserialized.MessageId);
             Assert.AreEqual(message.PartitionKey, deserialized.PartitionKey);
-            Assert.AreEqual(message.ApplicationProperties["testProp"], deserialized.ApplicationProperties["testProp"]);
+            Assert.AreEqual(message.GetRawAmqpMessage().ApplicationProperties["testProp"], deserialized.ApplicationProperties["testProp"]);
             Assert.AreEqual(message.ReplyTo, deserialized.ReplyTo);
             Assert.AreEqual(message.ReplyToSessionId, deserialized.ReplyToSessionId);
             // because AMQP only has millisecond resolution, allow for up to a 1ms difference when round-tripping

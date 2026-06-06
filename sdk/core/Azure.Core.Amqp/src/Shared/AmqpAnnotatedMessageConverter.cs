@@ -408,16 +408,12 @@ namespace Azure.Core.Amqp.Shared
             }
 
             // Application Properties
+            // Direct lift of the native ApplicationProperties to preserve round-trip fidelity.
+            // Downstream SDKs use ConvertedPropertyDictionary for user-facing conversions.
 
             if ((source.Sections & SectionFlag.ApplicationProperties) > 0)
             {
-                foreach (var pair in source.ApplicationProperties.Map)
-                {
-                    if (TryCreateNetPropertyFromAmqpProperty(pair.Value, out var propertyValue))
-                    {
-                        message.ApplicationProperties[pair.Key.ToString()] = propertyValue;
-                    }
-                }
+                message.SetNativeApplicationProperties(source.ApplicationProperties);
             }
 
             // Message Annotations
@@ -426,10 +422,7 @@ namespace Azure.Core.Amqp.Shared
             {
                 foreach (var pair in source.MessageAnnotations.Map)
                 {
-                    if (TryCreateNetPropertyFromAmqpProperty(pair.Value, out var propertyValue))
-                    {
-                        message.MessageAnnotations[pair.Key.ToString()] = propertyValue;
-                    }
+                    message.MessageAnnotations[pair.Key.ToString()] = pair.Value;
                 }
             }
 
@@ -439,10 +432,7 @@ namespace Azure.Core.Amqp.Shared
             {
                 foreach (var pair in source.DeliveryAnnotations.Map)
                 {
-                    if (TryCreateNetPropertyFromAmqpProperty(pair.Value, out var eventValue))
-                    {
-                        message.DeliveryAnnotations[pair.Key.ToString()] = eventValue;
-                    }
+                    message.DeliveryAnnotations[pair.Key.ToString()] = pair.Value;
                 }
             }
 
@@ -452,10 +442,7 @@ namespace Azure.Core.Amqp.Shared
             {
                 foreach (var pair in source.Footer.Map)
                 {
-                    if (TryCreateNetPropertyFromAmqpProperty(pair.Value, out var eventValue))
-                    {
-                        message.Footer[pair.Key.ToString()] = eventValue;
-                    }
+                    message.Footer[pair.Key.ToString()] = pair.Value;
                 }
             }
 
@@ -539,6 +526,14 @@ namespace Azure.Core.Amqp.Shared
                     break;
 
                 case AmqpType.Unknown when allowBodyTypes && propertyValue is IList:
+                    amqpPropertyValue = propertyValue;
+                    break;
+
+                case AmqpType.Unknown when propertyValue is DescribedType:
+                    amqpPropertyValue = propertyValue;
+                    break;
+
+                case AmqpType.Unknown when propertyValue is AmqpSymbol:
                     amqpPropertyValue = propertyValue;
                     break;
 
@@ -627,7 +622,12 @@ namespace Azure.Core.Amqp.Shared
                     break;
 
                 case DescribedType described when (described.Descriptor is AmqpSymbol):
-                    convertedPropertyValue = TranslateSymbol((AmqpSymbol)described.Descriptor, described.Value);
+                    var translated = TranslateSymbol((AmqpSymbol)described.Descriptor, described.Value);
+                    convertedPropertyValue = translated ?? described;
+                    break;
+
+                case DescribedType:
+                    convertedPropertyValue = amqpPropertyValue;
                     break;
 
                 case AmqpMap map when allowBodyTypes:
@@ -644,8 +644,8 @@ namespace Azure.Core.Amqp.Shared
                     }
 
                 default:
-                    var exception = new SerializationException(string.Format(CultureInfo.CurrentCulture, "Serialization operation failed due to unsupported type {0}.", amqpPropertyValue.GetType().FullName));
-                    throw exception;
+                    convertedPropertyValue = amqpPropertyValue;
+                    break;
             }
 
             return (convertedPropertyValue != null);
@@ -787,7 +787,7 @@ namespace Azure.Core.Amqp.Shared
             throw new NotSupportedException(string.Format(CultureInfo.CurrentCulture, "{0} is not a supported value body type.", source.ValueBody.Value.GetType().Name));
         }
 
-        private static void ThrowSerializationFailed(string propertyName, KeyValuePair<string, object?> pair)
+        internal static void ThrowSerializationFailed(string propertyName, KeyValuePair<string, object?> pair)
         {
             throw new NotSupportedException(
                 string.Format(

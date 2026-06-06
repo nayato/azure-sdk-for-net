@@ -176,7 +176,9 @@ namespace Azure.Messaging.ServiceBus.Amqp
         public virtual AmqpMessage SBMessageToAmqpMessage(ServiceBusMessage sbMessage)
         {
             var annotatedMessage = sbMessage.AmqpMessage;
-            return AmqpAnnotatedMessageConverter.ToAmqpMessage(annotatedMessage);
+            var message = AmqpAnnotatedMessageConverter.ToAmqpMessage(annotatedMessage);
+
+            return message;
         }
 
         public virtual ServiceBusReceivedMessage AmqpMessageToSBReceivedMessage(AmqpMessage amqpMessage, bool isPeeked = false)
